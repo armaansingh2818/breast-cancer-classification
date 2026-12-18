@@ -1,0 +1,225 @@
+---
+title: "project"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+if (!requireNamespace("lintr", quietly = TRUE)) {
+	install.packages("lintr")
+}
+library(aod)
+library(binom)
+library(car)
+library(collapsibleTree)
+library(dbplyr)
+library(dplyr)
+library(Ecdat)
+library(EnvStats)
+library(faraway)
+library(ggformula)
+library(ggplot2)
+library(ggpubr)
+library(gmodels)
+library(gridExtra)
+library(htmltools)
+library(ISLR)
+library(knitr)
+library(lawstat)
+library(leaps)
+library(lmtest)
+library(MASS)
+library(markdown)
+library(mctest)
+library(mosaic)
+library(mdsr)
+library(mosaicData)
+#library(nycflights13)
+library(nycflights23)
+library(olsrr)
+#library(plyr)
+library(purrr)
+library(plotly)
+library(resampledata)
+library(rmarkdown)
+library(rpart)
+library(rlang)
+library(rpart.plot)
+library(rvest)
+library(SDaA)
+library(shiny)
+library(stringi)
+library(tibble)
+library(tidyr)
+library(tidyselect)
+library(tinytex)
+library(yaml)
+library(shiny)
+library(aod)
+library(ROCR)
+library(pROC)
+library(GGally)
+library(mctest)
+library(readxl)
+```
+
+```{r}
+cancer.df = read.csv("/Users/armaan/Downloads/cancer.csv")
+head(cancer.df)
+```
+
+
+
+
+We will remove "technician" column as it is information that is not important to our analysis
+```{r}
+cancer.df$technician <- NULL
+```
+
+I started with the full model instead of jumping straight into step-wise regression. As many variables share similarity (radius, area, perimeter, texture, smoothness), multi-colinearity was a potential problem. If we chose variables based on step-wise regression only it could impair how reliable our coefficients are. 
+
+```{r}
+pred_cancer_full =  glm(data = cancer.df, benign ~ ., family = 'binomial')
+
+```
+R gives the warnings that algorithm did not converge and that fitted probability numerically 0 or 1 occured. That is to say we too perfectly predict our data, this is called complete or quasi complete separation. The problem is due to the sheer number of predictors likely. We should check for multicollinearity and see if we can remove any features.
+
+```{r}
+table(cancer.df$benign)
+```
+There appears to be no class imbalance
+
+```{r}
+imcdiag(pred_cancer_full, method = 'VIF')
+
+```
+
+The following predictors did not have colinearity detected by the test: mean_symmetry + texture_error + smoothness_error + symmetry_error + mean_smoothness + worst_symmetry + fractal_dimension_error 
+These will be retained in the model going forward
+
+The following predictors did have colinearity detected by the test: mean_radius, mean_texture, mean_concavity, concavity_error, worst_smoothness, and mean_fractal_dimension. Hence, one representative from each group was selected (table in the report)
+
+
+```{r}
+
+pred_cancer_reduced <- glm(benign ~ mean_symmetry + texture_error + smoothness_error + symmetry_error + mean_smoothness + worst_symmetry + fractal_dimension_error + mean_radius + mean_texture +  mean_concavity + concavity_error + worst_smoothness + mean_fractal_dimension , data = cancer.df, family = "binomial")
+
+imcdiag(pred_cancer_reduced, method = "VIF")
+
+#Only mean concavity shows multi-colinearity
+```
+
+Alternatively since our data is separated based on mean, worst, or error for each measurement I tried grouping based on that. These models use the original predictors that did not show colinearity, along with the predictors that did based on a common measurment type (mean, worst, or error)
+
+```{r}
+
+pred_cancer_reduced_mean <- glm(benign ~ mean_symmetry + texture_error + smoothness_error + symmetry_error + mean_smoothness + worst_symmetry + fractal_dimension_error + mean_radius + mean_perimeter +  mean_area + mean_compactness + mean_concavity + mean_concave_points , data = cancer.df, family = "binomial")
+
+pred_cancer_reduced_worst <- glm(benign ~ mean_symmetry + texture_error + smoothness_error + symmetry_error + mean_smoothness + worst_symmetry + fractal_dimension_error + worst_radius + worst_perimeter +  worst_area + worst_compactness + worst_concavity + worst_concave_points , data = cancer.df, family = "binomial")
+
+pred_cancer_reduced_error <- glm(benign ~ mean_symmetry + texture_error + smoothness_error + symmetry_error + mean_smoothness + worst_symmetry + fractal_dimension_error + radius_error + perimeter_error +  area_error + compactness_error + concavity_error + concave_points_error , data = cancer.df, family = "binomial")
+
+#All of these models show more multi-colinearity you can try and test them
+
+```
+
+As was mentioned earlier only mean_concavity has colinearity from the ealier model, so try testing it against a dropped model
+```{r}
+
+summary(pred_cancer_reduced)
+
+pred_cancer_no_concavity <- glm(benign ~ mean_symmetry + texture_error + smoothness_error + symmetry_error + mean_smoothness + worst_symmetry + fractal_dimension_error + mean_radius + mean_texture + concavity_error + worst_smoothness + mean_fractal_dimension , data = cancer.df, family = "binomial")
+
+summary(pred_cancer_no_concavity)
+
+```
+
+Full model AIC (pred_cancer_reduced): 123.41
+Dropped model AIC (pred_cancer_no_concavity): 135.85
+
+Full model has lower AIC
+
+```{r}
+anova(pred_cancer_reduced, pred_cancer_no_concavity, test = "Chisq")
+
+#Anova is significant. Mean_concavity should not be dropped
+```
+
+Also compare ROC area under curve (AUC)
+
+```{r}
+
+# Generate predicted probabilities
+predicted_probs = predict(pred_cancer_reduced, type = "response")
+
+# Generate ROC curve
+roc_curve = roc(cancer.df$benign, predicted_probs)
+
+# Calculate AUC
+auc(roc_curve)
+
+
+# Generate predicted probabilities
+predicted_probs = predict(pred_cancer_no_concavity, type = "response")
+
+# Generate ROC curve
+roc_curve = roc(cancer.df$benign, predicted_probs)
+
+# Calculate AUC
+auc(roc_curve)
+
+plot(roc_curve, main = "ROC Curve", col = "blue", lwd = 2)
+abline(a = 0, b =1, lty = 2)
+
+
+wald.test(b = coef(lm), Sigma = vcov(lm), Terms = 2:3)
+
+
+```
+Full model AUC: 0.9939
+Dropped model AUC: 0.9926
+
+Given the lower AIC, Significant lrt test/ANOVA result, and increase in AUC the full model is justified despite the multi-colinearity variable that exists
+
+```{r}
+
+#Final model
+
+pred_cancer_reduced = glm(benign ~ mean_symmetry + texture_error + smoothness_error + symmetry_error + mean_smoothness + worst_symmetry + fractal_dimension_error + mean_radius + mean_texture +  mean_concavity + concavity_error + worst_smoothness + mean_fractal_dimension , data = cancer.df, family = "binomial")
+
+summary(pred_cancer_reduced)
+
+
+```
+
+
+$$
+\begin{aligned}
+\log\left(\frac{p_{\text{malignant}}}{1-p_{\text{malignant}}}\right)
+= 36.07
+&+ 2.06(\text{mean\_symmetry})\\
+&- 1.13(\text{texture\_error})\\
+&- 134.87(\text{smoothness\_error})\\
+&+ 192.60(\text{symmetry\_error})\\
+&- 75.07(\text{mean\_smoothness})\\
+&- 35.82(\text{worst\_symmetry})\\
+&+ 506.20(\text{fractal\_dimension\_error})\\
+&- 1.21(\text{mean\_radius})\\
+&- 0.38(\text{mean\_texture})\\
+&- 61.08(\text{mean\_concavity})\\
+&+ 29.97(\text{concavity\_error})\\
+&- 26.12(\text{worst\_smoothness})\\
+&+ 180.55(\text{mean\_fractal\_dimension})
+\end{aligned}
+$$
+
+$$
+\begin{aligned}
+\log\left(\frac{p_{\text{malignant}}}{1-p_{\text{malignant}}}\right) = \beta_0
+&+ \beta_1 X_{\text{mean\_symmetry},i} + \beta_2 X_{\text{texture\_error},i} + \beta_3 X_{\text{smoothness\_error},i} \\
+&+ \beta_4 X_{\text{symmetry\_error},i} + \beta_5 X_{\text{mean\_smoothness},i} + \beta_6 X_{\text{worst\_symmetry},i} \\
+&+ \beta_7 X_{\text{fractal\_dimension\_error},i} + \beta_8 X_{\text{mean\_radius},i} + \beta_9 X_{\text{mean\_texture},i} \\
+&+ \beta_{10} X_{\text{mean\_concavity},i} + \beta_{11} X_{\text{concavity\_error},i} + \beta_{12} X_{\text{worst\_smoothness},i} \\
+&+ \beta_{13} X_{\text{mean\_fractal\_dimension},i}
+\end{aligned}
+$$
